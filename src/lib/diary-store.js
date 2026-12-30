@@ -7,9 +7,12 @@ const USER_COLLECTION = "users";
 let latestEntries = null;
 let writeTimer = null;
 let writeQueue = Promise.resolve();
+const optimisticEntriesByUid = new Map();
 
 function scheduleUserEntriesWrite(entries) {
   latestEntries = entries;
+  const user = requireCurrentUser();
+  optimisticEntriesByUid.set(user.uid, entries);
   if (writeTimer) clearTimeout(writeTimer);
   writeTimer = setTimeout(() => {
     writeTimer = null;
@@ -29,6 +32,7 @@ export async function flushDiaryWrites() {
   const entries = latestEntries;
   latestEntries = null;
   const user = requireCurrentUser();
+  optimisticEntriesByUid.set(user.uid, entries);
   const reference = userDoc(user.uid);
   writeQueue = writeQueue
     .catch(() => {})
@@ -104,12 +108,15 @@ export async function ensureUserDocument(user) {
     createdAt: existing.createdAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
   }, { merge: true });
+  optimisticEntriesByUid.set(user.uid, entries);
 
   if (migrated) clearLegacyLocalEntries();
   return { migrated };
 }
 
 async function getEntriesForUser(user) {
+  const optimistic = optimisticEntriesByUid.get(user.uid);
+  if (optimistic) return optimistic;
   const reference = userDoc(user.uid);
   let snapshot = await getDoc(reference);
   if (!snapshot.exists()) {
@@ -117,14 +124,19 @@ async function getEntriesForUser(user) {
     snapshot = await getDoc(reference);
   }
   const entries = snapshot.data()?.entries;
-  return Array.isArray(entries) ? entries : [];
+  const result = Array.isArray(entries) ? entries : [];
+  optimisticEntriesByUid.set(user.uid, result);
+  return result;
 }
 
 async function updateEntriesForCurrentUser(update) {
   const user = requireCurrentUser();
-  const snapshot = await getDoc(userDoc(user.uid));
-  const document = snapshot.exists() ? snapshot.data() : {};
-  const entries = Array.isArray(document.entries) ? document.entries : [];
+  let entries = optimisticEntriesByUid.get(user.uid);
+  if (!entries) {
+    const snapshot = await getDoc(userDoc(user.uid));
+    const document = snapshot.exists() ? snapshot.data() : {};
+    entries = Array.isArray(document.entries) ? document.entries : [];
+  }
   const result = update(entries, user);
   const nextEntries = Array.isArray(result?.entries) ? result.entries : entries;
   scheduleUserEntriesWrite(nextEntries);
@@ -145,25 +157,47 @@ const cloudEntries = {
   async create(payload) {
     const user = requireCurrentUser();
     const now = new Date().toISOString();
-    const entry = {
-      ...payload,
-      id: `entry-${crypto.randomUUID()}`,
-      created_by_id: user.uid,
-      created_date: now,
-      updated_date: now,
-    };
-    await updateEntriesForCurrentUser((entries) => ({ entries: [...entries, entry], value: entry }));
-    return entry;
+    return updateEntriesForCurrentUser((entries) => {
+      const existingEntry = payload.date
+        ? entries.find((entry) => entry.date === payload.date)
+        : null;
+      if (existingEntry) {
+        const updated = { ...existingEntry, ...payload, updated_date: now };
+        const next = entries.map((entry) => (entry.id === existingEntry.id ? updated : entry));
+        return { entries: next, value: updated };
+      }
+      const entry = {
+        ...payload,
+        id: `entry-${crypto.randomUUID()}`,
+        created_by_id: user.uid,
+        created_date: now,
+        updated_date: now,
+      };
+      return { entries: [...entries, entry], value: entry };
+    });
   },
   async update(id, payload) {
     const now = new Date().toISOString();
     return updateEntriesForCurrentUser((entries) => {
-      const index = entries.findIndex((entry) => entry.id === id);
-      if (index < 0) throw new Error(`Không tìm thấy trang nhật ký ${id}.`);
-      const updated = { ...entries[index], ...payload, updated_date: now };
-      const next = [...entries];
-      next[index] = updated;
-      return { entries: next, value: updated };
+      let index = entries.findIndex((entry) => entry.id === id);
+      if (index < 0 && payload.date) {
+        index = entries.findIndex((entry) => entry.date === payload.date);
+      }
+      if (index >= 0) {
+        const updated = { ...entries[index], ...payload, updated_date: now };
+        const next = [...entries];
+        next[index] = updated;
+        return { entries: next, value: updated };
+      }
+      const user = requireCurrentUser();
+      const created = {
+        ...payload,
+        id,
+        created_by_id: user.uid,
+        created_date: now,
+        updated_date: now,
+      };
+      return { entries: [...entries, created], value: created };
     });
   },
   async delete(id) {

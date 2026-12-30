@@ -119,6 +119,12 @@ const Entry = {
   },
   async create(payload) {
     const entries = readEntries();
+    const existing = payload.date ? entries.find((entry) => entry.date === payload.date) : null;
+    if (existing) {
+      const updated = { ...existing, ...payload, updated_date: new Date().toISOString() };
+      writeEntries(entries.map((entry) => (entry.id === existing.id ? updated : entry)));
+      return updated;
+    }
     const record = {
       ...payload,
       id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -131,10 +137,22 @@ const Entry = {
   },
   async update(id, payload) {
     const entries = readEntries();
-    const index = entries.findIndex((entry) => entry.id === id);
-    if (index < 0) throw new Error(`Local diary entry not found: ${id}`);
-    const updated = { ...entries[index], ...payload, updated_date: new Date().toISOString() };
-    entries[index] = updated;
+    let index = entries.findIndex((entry) => entry.id === id);
+    if (index < 0 && payload.date) index = entries.findIndex((entry) => entry.date === payload.date);
+    let updated;
+    if (index >= 0) {
+      updated = { ...entries[index], ...payload, updated_date: new Date().toISOString() };
+      entries[index] = updated;
+    } else {
+      updated = {
+        ...payload,
+        id,
+        created_by_id: LOCAL_USER.id,
+        created_date: new Date().toISOString(),
+        updated_date: new Date().toISOString(),
+      };
+      entries.push(updated);
+    }
     writeEntries(entries);
     return updated;
   },
