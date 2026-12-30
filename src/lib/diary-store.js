@@ -1,9 +1,52 @@
-import { doc, getDoc, runTransaction, serverTimestamp } from "firebase/firestore";
+import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { clearLegacyLocalEntries, getLegacyLocalEntries, localDemoClient } from "@/lib/local-demo";
 import { auth, db, firebaseConfigured, isLocalDemo } from "@/lib/firebase";
 import { blocksToPlainText } from "@/lib/entry-utils";
 
 const USER_COLLECTION = "users";
+let latestEntries = null;
+let writeTimer = null;
+let writeQueue = Promise.resolve();
+
+function scheduleUserEntriesWrite(entries) {
+  latestEntries = entries;
+  if (writeTimer) clearTimeout(writeTimer);
+  writeTimer = setTimeout(() => {
+    writeTimer = null;
+    writeQueue = writeQueue
+      .catch(() => {})
+      .then(() => flushDiaryWrites());
+  }, 350);
+  return writeQueue;
+}
+
+export async function flushDiaryWrites() {
+  if (writeTimer) {
+    clearTimeout(writeTimer);
+    writeTimer = null;
+  }
+  if (!latestEntries) return;
+  const entries = latestEntries;
+  latestEntries = null;
+  const user = requireCurrentUser();
+  const reference = userDoc(user.uid);
+  writeQueue = writeQueue
+    .catch(() => {})
+    .then(() => setDoc(reference, {
+      uid: user.uid,
+      email: user.email || "",
+      displayName: user.displayName || "",
+      entries,
+      updatedAt: serverTimestamp(),
+    }, { merge: true }));
+  await writeQueue;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    void flushDiaryWrites();
+  });
+}
 
 function sortAndLimit(items, options = {}) {
   const result = [...items];
@@ -43,31 +86,24 @@ export async function ensureUserDocument(user) {
   const legacyEntries = getLegacyLocalEntries();
   const reference = userDoc(user.uid);
 
-  const migrated = await runTransaction(db, async (transaction) => {
-    const snapshot = await transaction.get(reference);
-    const existing = snapshot.exists() ? snapshot.data() : {};
-    let entries = Array.isArray(existing.entries) ? existing.entries : [];
-    let didMigrate = false;
+  const snapshot = await getDoc(reference);
+  const existing = snapshot.exists() ? snapshot.data() : {};
+  let entries = Array.isArray(existing.entries) ? existing.entries : [];
+  let migrated = false;
 
-    if (entries.length === 0 && legacyEntries.length > 0) {
-      entries = legacyEntries;
-      didMigrate = true;
-    }
+  if (entries.length === 0 && legacyEntries.length > 0) {
+    entries = legacyEntries;
+    migrated = true;
+  }
 
-    transaction.set(
-      reference,
-      {
-        uid: user.uid,
-        email: user.email || "",
-        displayName: user.displayName || "",
-        entries,
-        createdAt: existing.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    return didMigrate;
-  });
+  await setDoc(reference, {
+    uid: user.uid,
+    email: user.email || "",
+    displayName: user.displayName || "",
+    entries,
+    createdAt: existing.createdAt || serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
 
   if (migrated) clearLegacyLocalEntries();
   return { migrated };
@@ -86,27 +122,12 @@ async function getEntriesForUser(user) {
 
 async function updateEntriesForCurrentUser(update) {
   const user = requireCurrentUser();
-  const reference = userDoc(user.uid);
-  let result;
-  await runTransaction(db, async (transaction) => {
-    const snapshot = await transaction.get(reference);
-    const document = snapshot.exists() ? snapshot.data() : {};
-    const entries = Array.isArray(document.entries) ? document.entries : [];
-    result = await update(entries, user);
-    const nextEntries = Array.isArray(result?.entries) ? result.entries : entries;
-    transaction.set(
-      reference,
-      {
-        uid: user.uid,
-        email: user.email || "",
-        displayName: user.displayName || "",
-        entries: nextEntries,
-        createdAt: document.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-  });
+  const snapshot = await getDoc(userDoc(user.uid));
+  const document = snapshot.exists() ? snapshot.data() : {};
+  const entries = Array.isArray(document.entries) ? document.entries : [];
+  const result = update(entries, user);
+  const nextEntries = Array.isArray(result?.entries) ? result.entries : entries;
+  scheduleUserEntriesWrite(nextEntries);
   return result?.value;
 }
 

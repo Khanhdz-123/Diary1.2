@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { FacebookAuthProvider, GoogleAuthProvider, signInWithPopup, signInWithRedirect } from "firebase/auth";
 import { Facebook, Globe } from "lucide-react";
-import { auth, firebaseConfigured } from "@/lib/firebase";
+import { auth, firebaseConfigured, linkPendingFacebookCredential, storePendingFacebookCredential } from "@/lib/firebase";
 import { describeAuthError } from "@/lib/AuthContext";
 
 const IN_APP_BROWSER_PATTERN = /FBAN|FBAV|FB_IAB|Messenger|Instagram|TikTok|Zalo|ZaloApp|;\s*wv\)/i;
@@ -23,7 +23,19 @@ export function FirebaseAuthButtons({ onError, disabled = false }) {
     if (providerName === "facebook") provider.addScope("email");
     setBusyProvider(providerName);
 
-    signInWithPopup(auth, provider).catch((error) => {
+    signInWithPopup(auth, provider).then(async (result) => {
+      setBusyProvider("");
+      if (providerName === "google") {
+        const linkResult = await linkPendingFacebookCredential(result.user);
+        if (linkResult.error) onError(describeAuthError(linkResult.error));
+      }
+    }).catch((error) => {
+      if (error?.code === "auth/account-exists-with-different-credential" && providerName === "facebook") {
+        storePendingFacebookCredential(error);
+        setBusyProvider("");
+        onError("Tài khoản Facebook dùng email đã tồn tại. Hãy đăng nhập bằng Google bằng đúng email đó để liên kết hai tài khoản.");
+        return;
+      }
       if (error?.code === "auth/popup-blocked") {
         signInWithRedirect(auth, provider).catch((redirectError) => {
           setBusyProvider("");

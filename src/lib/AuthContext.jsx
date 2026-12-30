@@ -60,7 +60,13 @@ export function AuthProvider({ children }) {
         }
       });
 
-      getRedirectResult(runtime.auth).catch((error) => {
+      getRedirectResult(runtime.auth).then(async (result) => {
+        if (result?.user) {
+          const { linkPendingFacebookCredential } = await import("@/lib/firebase");
+          const linkResult = await linkPendingFacebookCredential(result.user);
+          if (linkResult.error && active) setAuthError(describeAuthError(linkResult.error));
+        }
+      }).catch((error) => {
         if (active) setAuthError(describeAuthError(error));
       });
     })();
@@ -81,6 +87,8 @@ export function AuthProvider({ children }) {
       logout: async () => {
         if (!firebaseRuntime?.auth || !firebaseRuntime.firebaseConfigured || firebaseRuntime.isLocalDemo) return;
         try {
+          const { flushDiaryWrites } = await import("@/lib/diary-store");
+          await flushDiaryWrites();
           await signOut(firebaseRuntime.auth);
         } catch (error) {
           setAuthError(describeAuthError(error));
