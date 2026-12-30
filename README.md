@@ -40,3 +40,14 @@ Google/Facebook popup có thể bị chặn trong trình duyệt nhúng. Hãy m�
 ```powershell
 npm.cmd run build
 ```
+
+## GitHub Pages
+
+GitHub Pages build:
+
+```powershell
+$env:GITHUB_PAGES="true"
+$env:VITE_BASE_PATH="/Diary1.2/"
+npm.cmd run build:pages
+npm.cmd run postbuild:pages
+```

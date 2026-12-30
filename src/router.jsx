@@ -6,8 +6,10 @@ import { NotFound } from "@/components/NotFound";
 import { createQueryClient } from "@/lib/query-client";
 export function getRouter() {
   const queryClient = createQueryClient();
+  const basepath = import.meta.env.VITE_BASE_PATH || "/";
   const router = createRouter({
     routeTree,
+    basepath,
     context: { queryClient },
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,

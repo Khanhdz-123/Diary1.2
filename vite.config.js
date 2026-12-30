@@ -4,6 +4,8 @@ import { cloudflare } from "@cloudflare/vite-plugin";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+const GITHUB_PAGES = process.env.GITHUB_PAGES === "true";
+const BASE_PATH = GITHUB_PAGES ? "/Diary1.2/" : "/";
 const NOT_PREBUNDLED = new Set(["react", "react-dom", "firebase", "@tanstack/react-start", "@tanstack/react-router", "@tanstack/react-router-ssr-query", "tailwindcss-animate"]);
 const { dependencies } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 const PREBUNDLE = Object.keys(dependencies).filter((name) => !NOT_PREBUNDLED.has(name));
@@ -14,6 +16,7 @@ const BROWSER_PREBUNDLE = [
   "seroval", "seroval-plugins/web", "cookie-es",
 ];
 export default defineConfig({
+  base: BASE_PATH,
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
@@ -25,8 +28,21 @@ export default defineConfig({
     },
   },
   plugins: [
-    cloudflare({ viteEnvironment: { name: "ssr" }, inspectorPort: false }),
-    tanstackStart({ srcDirectory: "src" }),
+    ...(!GITHUB_PAGES
+      ? [cloudflare({ viteEnvironment: { name: "ssr" }, inspectorPort: false })]
+      : []),
+    tanstackStart({
+      srcDirectory: "src",
+      router: { basepath: BASE_PATH },
+      ...(GITHUB_PAGES
+        ? {
+            spa: {
+              enabled: true,
+              prerender: { outputPath: "/_shell" },
+            },
+          }
+        : {}),
+    }),
     react(),
   ],
 });
