@@ -1,55 +1,41 @@
-import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  serverTimestamp,
+  writeBatch,
+} from "firebase/firestore";
 import { clearLegacyLocalEntries, getLegacyLocalEntries, localDemoClient } from "@/lib/local-demo";
 import { auth, db, firebaseConfigured, isLocalDemo } from "@/lib/firebase";
 import { blocksToPlainText } from "@/lib/entry-utils";
 
 const USER_COLLECTION = "users";
-let latestEntries = null;
-let writeTimer = null;
-let writeQueue = Promise.resolve();
+const ENTRY_COLLECTION = "entries";
 const optimisticEntriesByUid = new Map();
+const pendingEntryWritesByUid = new Map();
+const pendingTimersByUid = new Map();
 
-function scheduleUserEntriesWrite(entries) {
-  latestEntries = entries;
-  const user = requireCurrentUser();
-  optimisticEntriesByUid.set(user.uid, entries);
-  if (writeTimer) clearTimeout(writeTimer);
-  writeTimer = setTimeout(() => {
-    writeTimer = null;
-    writeQueue = writeQueue
-      .catch(() => {})
-      .then(() => flushDiaryWrites());
-  }, 350);
-  return writeQueue;
+function userDoc(uid) {
+  return doc(db, USER_COLLECTION, uid);
 }
 
-export async function flushDiaryWrites() {
-  if (writeTimer) {
-    clearTimeout(writeTimer);
-    writeTimer = null;
+function entriesCollection(uid) {
+  return collection(db, USER_COLLECTION, uid, ENTRY_COLLECTION);
+}
+
+function entryDoc(uid, date) {
+  return doc(db, USER_COLLECTION, uid, ENTRY_COLLECTION, date);
+}
+
+function requireCurrentUser() {
+  if (!firebaseConfigured || !auth || !db) {
+    throw new Error("Firebase chưa được cấu hình đầy đủ.");
   }
-  if (!latestEntries) return;
-  const entries = latestEntries;
-  latestEntries = null;
-  const user = requireCurrentUser();
-  optimisticEntriesByUid.set(user.uid, entries);
-  const reference = userDoc(user.uid);
-  writeQueue = writeQueue
-    .catch(() => {})
-    .then(() => setDoc(reference, {
-      uid: user.uid,
-      email: user.email || "",
-      displayName: user.displayName || "",
-      entries,
-      updatedAt: serverTimestamp(),
-    }, { merge: true }));
-  await writeQueue;
-}
-
-if (typeof window !== "undefined") {
-  window.addEventListener("pagehide", () => {
-    void flushDiaryWrites();
-  });
+  if (!auth.currentUser) throw new Error("Phiên đăng nhập đã hết hạn.");
+  return auth.currentUser;
 }
 
 function sortAndLimit(items, options = {}) {
@@ -57,7 +43,9 @@ function sortAndLimit(items, options = {}) {
   if (options.sort) {
     const descending = options.sort.startsWith("-");
     const key = descending ? options.sort.slice(1) : options.sort;
-    result.sort((a, b) => String(a[key] ?? "").localeCompare(String(b[key] ?? "")) * (descending ? -1 : 1));
+    result.sort((a, b) =>
+      String(a[key] ?? "").localeCompare(String(b[key] ?? "")) * (descending ? -1 : 1),
+    );
   }
   return { items: result.slice(0, options.limit ?? result.length), count: result.length };
 }
@@ -73,74 +61,238 @@ function matches(entry, query = {}) {
   });
 }
 
-function requireCurrentUser() {
-  if (!firebaseConfigured || !auth || !db) {
-    throw new Error("Firebase chưa được cấu hình đầy đủ. Hãy điền các biến VITE_FIREBASE_* trong .env.");
-  }
-  if (!auth.currentUser) throw new Error("Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.");
-  return auth.currentUser;
-}
+function normalizeLegacyEntries(existing, localEntries = []) {
+  const candidates = [];
+  if (Array.isArray(existing.entries)) candidates.push(...existing.entries);
+  if (Array.isArray(existing.pages)) candidates.push(...existing.pages);
 
-function userDoc(uid) {
-  return doc(db, USER_COLLECTION, uid);
+  for (const objectValue of [existing.entries, existing.pages]) {
+    if (objectValue && !Array.isArray(objectValue) && typeof objectValue === "object") {
+      candidates.push(...Object.entries(objectValue).map(([date, value]) =>
+        typeof value === "object" ? { date, ...value } : { date, title: String(value) }));
+    }
+  }
+
+  candidates.push(...localEntries);
+  const byDate = new Map();
+  for (const entry of candidates) {
+    const date = entry?.date;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) continue;
+    byDate.set(date, {
+      ...entry,
+      date,
+      updated_date: entry.updated_date || entry.updatedAt || new Date().toISOString(),
+    });
+  }
+  return [...byDate.values()];
 }
 
 export async function ensureUserDocument(user) {
-  if (!firebaseConfigured || !db) throw new Error("Firebase chưa được cấu hình đầy đủ.");
-  const legacyEntries = getLegacyLocalEntries();
+  if (!firebaseConfigured || !db) throw new Error("Firebase chưa được cấu hình.");
   const reference = userDoc(user.uid);
-
   const snapshot = await getDoc(reference);
   const existing = snapshot.exists() ? snapshot.data() : {};
-  let entries = Array.isArray(existing.entries) ? existing.entries : [];
-  let migrated = false;
-
-  if (entries.length === 0 && legacyEntries.length > 0) {
-    entries = legacyEntries;
-    migrated = true;
-  }
 
   await setDoc(reference, {
-    uid: user.uid,
-    email: user.email || "",
-    displayName: user.displayName || "",
-    entries,
-    createdAt: existing.createdAt || serverTimestamp(),
+    displayName: user.displayName || existing.displayName || "",
     updatedAt: serverTimestamp(),
   }, { merge: true });
-  optimisticEntriesByUid.set(user.uid, entries);
 
-  if (migrated) clearLegacyLocalEntries();
+  let migrated = false;
+  if (!existing.migratedEntriesV2) {
+    const localEntries = getLegacyLocalEntries();
+    const legacyEntries = normalizeLegacyEntries(existing, localEntries);
+    if (legacyEntries.length) {
+      let batch = writeBatch(db);
+      let batchCount = 0;
+      for (const entry of legacyEntries) {
+        batch.set(entryDoc(user.uid, entry.date), entry, { merge: true });
+        batchCount++;
+        if (batchCount === 450) {
+          await batch.commit();
+          batch = writeBatch(db);
+          batchCount = 0;
+        }
+      }
+      if (batchCount) await batch.commit();
+      migrated = true;
+    }
+
+    await setDoc(reference, {
+      migratedEntriesV2: true,
+      updatedAt: serverTimestamp(),
+    }, { merge: true });
+  }
+
+  if (migrated && getLegacyLocalEntries().length) clearLegacyLocalEntries();
   return { migrated };
+}
+
+export async function updateUserProfileSettings(settings = {}) {
+  const user = requireCurrentUser();
+  const payload = { updatedAt: serverTimestamp() };
+  if (typeof settings.displayName === "string") payload.displayName = settings.displayName;
+  if (typeof settings.avatarDataUrl === "string") payload.avatarDataUrl = settings.avatarDataUrl;
+  if (typeof settings.theme === "string") payload.theme = settings.theme;
+  await setDoc(userDoc(user.uid), payload, { merge: true });
+}
+
+export async function getUserProfileSettings() {
+  const user = requireCurrentUser();
+  const snapshot = await getDoc(userDoc(user.uid));
+  return snapshot.exists() ? snapshot.data() : {};
+}
+
+function sharedEntryDoc(shareId) {
+  return doc(db, "sharedEntries", shareId);
+}
+
+function makeShareId() {
+  return crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+}
+
+export async function createOrUpdateSharedEntry(entry, options = {}) {
+  const user = requireCurrentUser();
+  const profile = await getUserProfileSettings();
+  const shareId = options.shareId || makeShareId();
+  const showEmotion = typeof options.showEmotion === "boolean"
+    ? options.showEmotion
+    : true;
+  await setDoc(sharedEntryDoc(shareId), {
+    ownerId: user.uid,
+    ownerName: profile.displayName || user.displayName || user.email || "Người dùng Nhật Ký",
+    ownerAvatar: profile.avatarDataUrl || user.photoURL || "",
+    date: entry.date,
+    title: entry.title || "",
+    blocks: Array.isArray(entry.blocks) ? entry.blocks : [],
+    coverImage: entry.coverImage || "",
+    coverPreset: entry.coverPreset || "",
+    coverPositionY: typeof entry.coverPositionY === "number" ? entry.coverPositionY : 50,
+    emotion: entry.emotion || "",
+    showEmotion,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+  await setDoc(entryDoc(user.uid, entry.date), {
+    shareId,
+    shareShowEmotion: showEmotion,
+  }, { merge: true });
+  return { shareId, showEmotion };
+}
+
+export async function updateSharedEmotion(entry, shareId, showEmotion) {
+  if (!shareId) return;
+  await setDoc(sharedEntryDoc(shareId), {
+    emotion: entry.emotion || "",
+    showEmotion,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+  await setDoc(entryDoc(requireCurrentUser().uid, entry.date), {
+    shareShowEmotion: showEmotion,
+  }, { merge: true });
+}
+
+export async function stopSharingEntry(entry) {
+  const user = requireCurrentUser();
+  if (!entry?.shareId) return;
+  await deleteDoc(sharedEntryDoc(entry.shareId));
+  await setDoc(entryDoc(user.uid, entry.date), {
+    shareId: "",
+    shareShowEmotion: true,
+  }, { merge: true });
+  const entries = optimisticEntriesByUid.get(user.uid);
+  if (entries) {
+    optimisticEntriesByUid.set(
+      user.uid,
+      entries.map((item) => item.date === entry.date
+        ? { ...item, shareId: "", shareShowEmotion: true }
+        : item),
+    );
+  }
 }
 
 async function getEntriesForUser(user) {
   const optimistic = optimisticEntriesByUid.get(user.uid);
   if (optimistic) return optimistic;
-  const reference = userDoc(user.uid);
-  let snapshot = await getDoc(reference);
-  if (!snapshot.exists()) {
-    await ensureUserDocument(user);
-    snapshot = await getDoc(reference);
-  }
-  const entries = snapshot.data()?.entries;
-  const result = Array.isArray(entries) ? entries : [];
-  optimisticEntriesByUid.set(user.uid, result);
-  return result;
+  const snapshot = await getDocs(entriesCollection(user.uid));
+  const entries = snapshot.docs.map((entrySnapshot) => ({
+    ...entrySnapshot.data(),
+    date: entrySnapshot.data().date || entrySnapshot.id,
+  }));
+  optimisticEntriesByUid.set(user.uid, entries);
+  return entries;
 }
 
-async function updateEntriesForCurrentUser(update) {
+function queueEntryWrite(uid, entry) {
+  if (!entry?.date) throw new Error("Trang nhật ký cần có ngày YYYY-MM-DD.");
+  let pending = pendingEntryWritesByUid.get(uid);
+  if (!pending) {
+    pending = new Map();
+    pendingEntryWritesByUid.set(uid, pending);
+  }
+  pending.set(entry.date, entry);
+
+  if (pendingTimersByUid.has(uid)) clearTimeout(pendingTimersByUid.get(uid));
+  const timer = setTimeout(() => {
+    pendingTimersByUid.delete(uid);
+    void flushDiaryWrites();
+  }, 350);
+  pendingTimersByUid.set(uid, timer);
+}
+
+export async function flushDiaryWrites() {
+  for (const [uid, pending] of pendingEntryWritesByUid.entries()) {
+    if (!pending?.size) continue;
+    const timer = pendingTimersByUid.get(uid);
+    if (timer) clearTimeout(timer);
+    pendingTimersByUid.delete(uid);
+    pendingEntryWritesByUid.delete(uid);
+
+    writeQueue = writeQueue.catch(() => {}).then(async () => {
+      for (const entry of pending.values()) {
+        await setDoc(entryDoc(uid, entry.date), entry, { merge: true });
+      }
+    });
+  }
+  await writeQueue;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => void flushDiaryWrites());
+  window.addEventListener("beforeunload", () => void flushDiaryWrites());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") void flushDiaryWrites();
+  });
+}
+
+async function upsertEntryForCurrentUser(payload, id) {
   const user = requireCurrentUser();
   let entries = optimisticEntriesByUid.get(user.uid);
-  if (!entries) {
-    const snapshot = await getDoc(userDoc(user.uid));
-    const document = snapshot.exists() ? snapshot.data() : {};
-    entries = Array.isArray(document.entries) ? document.entries : [];
+  if (!entries) entries = await getEntriesForUser(user);
+
+  const date = payload.date;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) {
+    throw new Error("Ngày nhật ký không hợp lệ.");
   }
-  const result = update(entries, user);
-  const nextEntries = Array.isArray(result?.entries) ? result.entries : entries;
-  scheduleUserEntriesWrite(nextEntries);
-  return result?.value;
+
+  const now = new Date().toISOString();
+  const existing = entries.find((entry) => entry.date === date);
+  const nextEntry = existing
+    ? { ...existing, ...payload, date, updated_date: now }
+    : {
+        ...payload,
+        id: id || `entry-${crypto.randomUUID()}`,
+        date,
+        created_by_id: user.uid,
+        created_date: now,
+        updated_date: now,
+      };
+
+  const nextEntries = existing
+    ? entries.map((entry) => (entry.date === date ? nextEntry : entry))
+    : [...entries, nextEntry];
+  optimisticEntriesByUid.set(user.uid, nextEntries);
+  queueEntryWrite(user.uid, nextEntry);
+  return nextEntry;
 }
 
 const cloudEntries = {
@@ -152,59 +304,25 @@ const cloudEntries = {
     return sortAndLimit(entries.filter((entry) => matches(entry, query)), options);
   },
   async get(id) {
-    return (await getEntriesForUser(requireCurrentUser())).find((entry) => entry.id === id) || null;
+    const entries = await getEntriesForUser(requireCurrentUser());
+    return entries.find((entry) => entry.id === id || entry.date === id) || null;
   },
   async create(payload) {
-    const user = requireCurrentUser();
-    const now = new Date().toISOString();
-    return updateEntriesForCurrentUser((entries) => {
-      const existingEntry = payload.date
-        ? entries.find((entry) => entry.date === payload.date)
-        : null;
-      if (existingEntry) {
-        const updated = { ...existingEntry, ...payload, updated_date: now };
-        const next = entries.map((entry) => (entry.id === existingEntry.id ? updated : entry));
-        return { entries: next, value: updated };
-      }
-      const entry = {
-        ...payload,
-        id: `entry-${crypto.randomUUID()}`,
-        created_by_id: user.uid,
-        created_date: now,
-        updated_date: now,
-      };
-      return { entries: [...entries, entry], value: entry };
-    });
+    return upsertEntryForCurrentUser(payload);
   },
   async update(id, payload) {
-    const now = new Date().toISOString();
-    return updateEntriesForCurrentUser((entries) => {
-      let index = entries.findIndex((entry) => entry.id === id);
-      if (index < 0 && payload.date) {
-        index = entries.findIndex((entry) => entry.date === payload.date);
-      }
-      if (index >= 0) {
-        const updated = { ...entries[index], ...payload, updated_date: now };
-        const next = [...entries];
-        next[index] = updated;
-        return { entries: next, value: updated };
-      }
-      const user = requireCurrentUser();
-      const created = {
-        ...payload,
-        id,
-        created_by_id: user.uid,
-        created_date: now,
-        updated_date: now,
-      };
-      return { entries: [...entries, created], value: created };
-    });
+    return upsertEntryForCurrentUser(payload, id);
   },
   async delete(id) {
-    await updateEntriesForCurrentUser((entries) => ({
-      entries: entries.filter((entry) => entry.id !== id),
-      value: { id },
-    }));
+    const user = requireCurrentUser();
+    const entries = await getEntriesForUser(user);
+    const entry = entries.find((item) => item.id === id || item.date === id);
+    if (!entry?.date) return { id };
+    await deleteDoc(entryDoc(user.uid, entry.date));
+    optimisticEntriesByUid.set(
+      user.uid,
+      entries.filter((item) => item.date !== entry.date),
+    );
     return { id };
   },
   async aggregate({ groupBy }) {

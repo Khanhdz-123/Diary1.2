@@ -66,10 +66,10 @@ export const BLOCK_TYPES = [
   { type: "paragraph", label: "Đoạn văn", hint: "Văn xuôi" },
   { type: "heading", label: "Tiêu đề", hint: "H1 / H2" },
   { type: "todo", label: "Việc cần làm", hint: "Có ô đánh dấu" },
-  { type: "callout", label: "Ghi chú nổi bật", hint: "Một điều muốn nhớ" },
+  { type: "callout", label: "Ghi chú", hint: "Một điều muốn nhớ" },
   { type: "quote", label: "Trích dẫn", hint: "Một câu nói" },
   { type: "code", label: "Khối mã", hint: "Đoạn mã" },
-  { type: "divider", label: "Đường kẻ ngang", hint: "---" },
+  { type: "divider", label: "Kẻ ngang", hint: "---" },
 ];
 
 export const blockToText = (block) => (block?.text ? String(block.text) : "");

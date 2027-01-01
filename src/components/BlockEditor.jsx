@@ -37,6 +37,7 @@ function AutoTextarea({ value, onChange, className, placeholder, onKeyDown, inpu
 function BlockRow({ block, onChange, onTypeChange, onRemove, onKeyDown, setInputRef }) {
   const textProps = {
     value: block.text || "",
+    onChange: (text) => onChange({ text }),
     onKeyDown: (e) => onKeyDown(e, block),
     inputRef: (node) => setInputRef(block.id, node),
   };
@@ -213,7 +214,7 @@ export default function BlockEditor({ blocks, onChange }) {
           />
         ))}
       </div>
-      <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-border/60 pt-4">
+      <div className="mt-6 flex items-center gap-1.5 overflow-x-auto border-t border-border/60 pt-4 pb-1">
         <span className="mr-1 inline-flex items-center gap-1 text-[11px] uppercase tracking-[0.2em] text-muted-foreground/70">
           <Plus className="h-3 w-3" /> Thêm khối
         </span>

@@ -4,6 +4,20 @@ import { getRedirectResult, onAuthStateChanged, signOut } from "firebase/auth";
 const LOCAL_USER = { uid: "local-user", email: "local@diaryflow.test", displayName: "Demo local" };
 const AuthContext = createContext(null);
 
+export function applyTheme(theme) {
+  if (typeof document === "undefined") return;
+  const next = theme === "light" ? "light" : "dark";
+  if (next === "light") document.documentElement.setAttribute("data-theme", "light");
+  else document.documentElement.removeAttribute("data-theme");
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem("diary2-theme", next);
+  }
+}
+
+function isLocalDemoUser(user) {
+  return user?.uid === "local-user";
+}
+
 function describeAuthError(error) {
   const code = error?.code || "auth/unknown";
   const message = error?.message || "Không xác định được nguyên nhân.";
@@ -15,6 +29,21 @@ export function AuthProvider({ children }) {
   const [isLoadingAuth, setIsLoadingAuth] = useState(typeof window !== "undefined");
   const [authError, setAuthError] = useState("");
   const [firebaseRuntime, setFirebaseRuntime] = useState(null);
+  const [profile, setProfile] = useState({});
+
+  const refreshProfile = async (nextUser) => {
+    if (!nextUser || isLocalDemoUser(nextUser)) return;
+    try {
+      const { getUserProfileSettings } = await import("@/lib/diary-store");
+      const settings = await getUserProfileSettings();
+      setProfile(settings);
+      if (settings.theme === "light" || settings.theme === "dark") {
+        applyTheme(settings.theme);
+      }
+    } catch (error) {
+      setAuthError(describeAuthError(error));
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -31,6 +60,10 @@ export function AuthProvider({ children }) {
 
       if (runtime.isLocalDemo) {
         setUser(LOCAL_USER);
+        setProfile({
+          displayName: "Demo local",
+          theme: typeof localStorage !== "undefined" && localStorage.getItem("diary2-theme") === "light" ? "light" : "dark",
+        });
         setIsLoadingAuth(false);
         return;
       }
@@ -53,6 +86,7 @@ export function AuthProvider({ children }) {
         try {
           const { ensureUserDocument } = await import("@/lib/diary-store");
           await ensureUserDocument(nextUser);
+          await refreshProfile(nextUser);
         } catch (error) {
           if (active) setAuthError(describeAuthError(error));
         } finally {
@@ -83,7 +117,16 @@ export function AuthProvider({ children }) {
       isAuthenticated: Boolean(user),
       isLoadingAuth,
       authError,
+      profile,
       clearAuthError: () => setAuthError(""),
+      refreshProfile: () => refreshProfile(user),
+      saveProfile: async (settings) => {
+        applyTheme(settings.theme || profile.theme || "dark");
+        setProfile((current) => ({ ...current, ...settings }));
+        if (firebaseRuntime?.isLocalDemo) return;
+        const { updateUserProfileSettings } = await import("@/lib/diary-store");
+        await updateUserProfileSettings(settings);
+      },
       logout: async () => {
         if (!firebaseRuntime?.auth || !firebaseRuntime.firebaseConfigured || firebaseRuntime.isLocalDemo) return;
         try {
@@ -96,7 +139,7 @@ export function AuthProvider({ children }) {
         }
       },
     }),
-    [user, isLoadingAuth, authError],
+    [user, isLoadingAuth, authError, profile, firebaseRuntime],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

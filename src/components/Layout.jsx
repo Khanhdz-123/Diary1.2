@@ -1,5 +1,5 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
-import { LogOut, Palette, Search } from "lucide-react";
+import { Palette, Search, UserRound } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { isLocalDemo } from "@/lib/firebase";
 import { cn } from "@/lib/utils";
@@ -14,17 +14,9 @@ function NavIcon({ kind, className }) {
   return <span className={cn("inline-block h-2 w-2 rounded-full bg-current", className)} />;
 }
 export default function Layout() {
-  const { user, logout, authError, clearAuthError } = useAuth();
+  const { user, logout, profile, authError, clearAuthError } = useAuth();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isActive = (to) => (to === "/" ? pathname === "/" : pathname.startsWith(to));
-  const handleLogout = async () => {
-    try {
-      await logout();
-      window.location.assign("/login");
-    } catch (error) {
-      console.error("Firebase sign-out failed.", error);
-    }
-  };
   return (
     <div className="relative flex min-h-screen flex-col">
       <header className="sticky top-0 z-30 border-b border-border/60 bg-background/80 backdrop-blur-xl">
@@ -41,12 +33,25 @@ export default function Layout() {
             ))}
           </nav>
           <div className="flex items-center gap-2">
-            <span className="hidden max-w-[160px] truncate text-xs text-muted-foreground lg:inline">{isLocalDemo ? "Dữ liệu lưu trên máy" : user?.displayName || user?.email}</span>
-            {!isLocalDemo && (
-              <button type="button" onClick={handleLogout} className="ember-focus inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground">
-                <LogOut className="h-3.5 w-3.5" /> Đăng xuất
-              </button>
-            )}
+            <Link
+              to="/account"
+              className="ember-focus flex max-w-[190px] items-center gap-2 rounded-full border border-border/70 px-2 py-1.5 transition-colors hover:border-primary/50 hover:bg-card"
+              aria-label="Quản lý tài khoản"
+            >
+              {profile?.avatarDataUrl ? (
+                <img src={profile.avatarDataUrl} alt="" className="h-8 w-8 rounded-full object-cover" />
+              ) : user?.photoURL ? (
+                <img src={user.photoURL} alt="" className="h-8 w-8 rounded-full object-cover" />
+              ) : (
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/15 text-sm font-medium text-primary">
+                  {(profile?.displayName || user?.displayName || user?.email || "N").charAt(0).toLocaleUpperCase()}
+                </span>
+              )}
+              <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+                {isLocalDemo ? "Dữ liệu lưu trên máy" : profile?.displayName || user?.displayName || user?.email}
+              </span>
+              <UserRound className="h-3.5 w-3.5 shrink-0 text-muted-foreground sm:hidden" />
+            </Link>
           </div>
         </div>
       </header>

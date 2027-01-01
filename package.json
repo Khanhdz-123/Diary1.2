@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "build:pages": "vite build",
+    "build:pages": "node scripts/build-pages.mjs && node scripts/prepare-pages.mjs",
     "postbuild:pages": "node scripts/prepare-pages.mjs",
     "lint": "eslint . --quiet",
     "lint:fix": "eslint . --fix",

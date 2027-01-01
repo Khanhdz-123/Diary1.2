@@ -12,7 +12,8 @@ export const Route = createFileRoute("/_authed/")({
 function HomePage() {
   const navigate = useNavigate();
   const today = todayISO();
-  const year = Number(today.slice(0, 4));
+  const currentYear = Number(today.slice(0, 4));
+  const [year, setYear] = useState(currentYear);
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -20,10 +21,7 @@ function HomePage() {
     let alive = true;
     (async () => {
       try {
-        const page = await diaryStore.entities.Entry.filter(
-          { date: { $gte: `${year}-01-01`, $lte: `${year}-12-31` } },
-          { sort: "date", limit: 400 },
-        );
+        const page = await diaryStore.entities.Entry.list({ sort: "date", limit: 400 });
         if (alive) setEntries(page?.items || []);
       } catch {
         if (alive) setLoadError("Không tải được nhật ký. Kiểm tra kết nối Firestore và quyền truy cập rồi thử lại.");
@@ -32,29 +30,61 @@ function HomePage() {
       }
     })();
     return () => { alive = false; };
-  }, [year]);
+  }, []);
+  const yearEntries = useMemo(
+    () => entries.filter((entry) => String(entry.date || "").startsWith(`${year}-`)),
+    [entries, year],
+  );
   const emotionByDate = useMemo(() => {
     const map = {};
-    entries.forEach((e) => { if (e?.date && e?.emotion) map[e.date] = e.emotion; });
+    yearEntries.forEach((e) => { if (e?.date && e?.emotion) map[e.date] = e.emotion; });
     return map;
-  }, [entries]);
+  }, [yearEntries]);
+  const titleByDate = useMemo(() => {
+    const map = {};
+    yearEntries.forEach((e) => { if (e?.date && e?.title) map[e.date] = e.title; });
+    return map;
+  }, [yearEntries]);
   const todayEntry = useMemo(() => entries.find((e) => e.date === today) || null, [entries, today]);
   const counts = useMemo(() => {
     const c = {};
-    entries.forEach((e) => { if (e?.emotion) c[e.emotion] = (c[e.emotion] || 0) + 1; });
+    yearEntries.forEach((e) => { if (e?.emotion) c[e.emotion] = (c[e.emotion] || 0) + 1; });
     return c;
-  }, [entries]);
+  }, [yearEntries]);
+  const earliestEntryYear = useMemo(() => {
+    const years = entries
+      .map((entry) => Number(String(entry.date || "").slice(0, 4)))
+      .filter((value) => Number.isInteger(value));
+    return years.length ? Math.min(...years, currentYear - 10) : currentYear - 10;
+  }, [entries, currentYear]);
+  const yearOptions = useMemo(() => {
+    const options = [];
+    for (let value = currentYear; value >= earliestEntryYear; value--) options.push(value);
+    return options;
+  }, [currentYear, earliestEntryYear]);
   return (
     <div>
       {loadError && <p role="alert" className="mx-auto mt-6 max-w-6xl px-6 text-sm text-destructive md:px-12">{loadError}</p>}
       <TodayHero today={today} entry={todayEntry} />
       <section className="mt-2">
         <div className="mx-auto flex w-full max-w-6xl items-end justify-between px-6 md:px-12">
-          <h2 className="text-[11px] uppercase tracking-[0.32em] text-muted-foreground">Dải cảm xúc · {year}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-[11px] uppercase tracking-[0.32em] text-muted-foreground">Lịch cảm xúc</h2>
+            <select
+              value={year}
+              onChange={(event) => setYear(Number(event.target.value))}
+              aria-label="Chọn năm lịch cảm xúc"
+              className="ember-focus rounded-full border border-border/70 bg-card/60 px-3 py-1.5 text-xs font-medium text-foreground outline-none"
+            >
+              {yearOptions.map((value) => (
+                <option key={value} value={value}>{value}</option>
+              ))}
+            </select>
+          </div>
           <span className="hidden text-xs text-muted-foreground md:inline">{loading ? "Đang tải…" : "Chạm vào một ô để mở ngày đó"}</span>
         </div>
         <div className="mt-4">
-          <EmotionRibbon year={year} emotionByDate={emotionByDate} today={today} onSelect={(date) => navigate({ to: "/entry/$date", params: { date } })} />
+          <EmotionRibbon year={year} emotionByDate={emotionByDate} titleByDate={titleByDate} today={today} onSelect={(date) => navigate({ to: "/entry/$date", params: { date } })} />
         </div>
       </section>
       <section className="mx-auto w-full max-w-6xl px-6 pb-10 md:px-12">

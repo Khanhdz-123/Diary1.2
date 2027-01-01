@@ -14,6 +14,7 @@ export const Route = createRootRoute({
       { name: "theme-color", content: "#141210" },
     ],
     links: [
+      { rel: "icon", type: "image/svg+xml", href: `${import.meta.env.BASE_URL}favicon.svg` },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
@@ -40,6 +41,11 @@ function RootDocument({ children }) {
   return (
     <html lang="vi">
       <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem("diary2-theme");if(t==="light"){document.documentElement.setAttribute("data-theme","light")}}catch(e){}})();`,
+          }}
+        />
         <HeadContent />
       </head>
       <body data-react-root="true">
