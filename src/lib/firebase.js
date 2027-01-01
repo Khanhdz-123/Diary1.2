@@ -16,7 +16,7 @@ const REQUIRED_KEYS = ["apiKey", "authDomain", "projectId", "appId"];
 export const hasFirebaseConfig = Object.values(config).some(Boolean);
 export const missingFirebaseKeys = REQUIRED_KEYS.filter((key) => !config[key]);
 export const firebaseConfigured = missingFirebaseKeys.length === 0;
-export const isLocalDemo = !hasFirebaseConfig;
+export const isLocalDemo = !firebaseConfigured;
 
 const app = firebaseConfigured && typeof window !== "undefined"
   ? getApps().length

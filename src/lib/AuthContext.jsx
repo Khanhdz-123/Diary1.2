@@ -24,6 +24,14 @@ function describeAuthError(error) {
   return `${code}: ${message}`;
 }
 
+function isFirestoreOfflineError(error) {
+  const text = `${error?.code || ""} ${error?.message || ""}`.toLocaleLowerCase();
+  return error?.code === "unavailable"
+    || text.includes("client is offline")
+    || text.includes("failed to get document")
+    || text.includes("không thể kết nối firestore");
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [isLoadingAuth, setIsLoadingAuth] = useState(typeof window !== "undefined");
@@ -41,7 +49,9 @@ export function AuthProvider({ children }) {
         applyTheme(settings.theme);
       }
     } catch (error) {
-      setAuthError(describeAuthError(error));
+      if (!isFirestoreOfflineError(error)) {
+        setAuthError(describeAuthError(error));
+      }
     }
   };
 
@@ -88,7 +98,9 @@ export function AuthProvider({ children }) {
           await ensureUserDocument(nextUser);
           await refreshProfile(nextUser);
         } catch (error) {
-          if (active) setAuthError(describeAuthError(error));
+          if (active && !isFirestoreOfflineError(error)) {
+            setAuthError(describeAuthError(error));
+          }
         } finally {
           if (active) setIsLoadingAuth(false);
         }
